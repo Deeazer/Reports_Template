@@ -52,6 +52,13 @@ export function vulnCard(v, onChange, onDelete, index, project) {
       h("span", { class: "num" }, (index + 1) + "."),
       h("span", { class: "t" }, v.title || "Без названия"),
       badge(v.severity), badge(v.final_risk),
+      !project.is_archived && h("button", {
+        class: "btn sec sm",
+        onclick: async () => {
+          try { await api.saveAsTemplate(v.id); toast("Находка сохранена в библиотеку"); }
+          catch (e) { toast(e.message, true); }
+        },
+      }, "В библиотеку"),
       h("button", { class: "btn danger sm", onclick: () => confirmModal("Удалить уязвимость?", async () => { try { await api.deleteVuln(v.id); onDelete(); } catch (e) { toast(e.message, true); } }) }, "Удалить"),
     );
   }

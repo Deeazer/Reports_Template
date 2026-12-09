@@ -18,10 +18,13 @@ const FIELD_LABELS = {
   fstec_k: "K", fstec_l: "L", fstec_p: "P", fstec_e: "E", fstec_h: "H", poc: "Proof of Concept",
   exploitation_result: "результаты эксплуатации", recommendations: "рекомендации", owasp: "категория OWASP Top 10", wstg: "категория OWASP WSTG",
   order_index: "порядок", work_type: "вид работ", images_poc: "изображения PoC", images_result: "изображения результатов",
-  deadline: "дедлайн", executor: "исполнитель и реквизиты (1.6)",
+  deadline: "дедлайн", executor: "исполнитель и реквизиты (1.6)", reviewer_id: "ревьюер",
+  comment: "комментарий к версии", review_comment: "комментарий проверки",
 };
-const ACTIONS = { create: "добавил", update: "изменил", delete: "удалил", archive: "архивировал", unarchive: "вернул из архива" };
-const ENTITY = { project: "проект", vuln: "уязвимость" };
+const ACTIONS = { create: "добавил", update: "изменил", delete: "удалил", archive: "архивировал", unarchive: "вернул из архива",
+  submit: "отправил на проверку", return: "вернул в работу", approve: "утвердил", send: "отметил отправленной",
+  comment: "прокомментировал", uncomment: "удалил комментарий" };
+const ENTITY = { project: "проект", vuln: "уязвимость", snapshot: "версия отчёта" };
 
 function describe(e) {
   const labels = (e.fields || []).map(f => (e.entity === "vuln" && f === "tools") ? "инструменты"

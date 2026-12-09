@@ -123,6 +123,9 @@ def project_dict(p: "models.Project", with_vulns=True, settings_fstec=None) -> d
                     "order_index": im.order_index, "url": f"/api/project-images/{im.id}"}
                    for im in p.images],
         "member_ids": [m.user_id for m in p.members],
+        "reviewer_id": p.reviewer_id,
+        "reviewer_name": _name(p.reviewer),
+        "archived_snapshot_id": p.archived_snapshot_id,
         "created_by": p.created_by,
         "created_by_name": _name(p.creator),
         "updated_by": p.updated_by,

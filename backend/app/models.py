@@ -1,6 +1,7 @@
 from datetime import datetime
 from sqlalchemy import (
-    Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float
+    Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 from .db import Base
@@ -81,6 +82,10 @@ class Project(Base):
     archived_at = Column(DateTime)
     # организация-исполнитель и её реквизиты для раздела 1.6 этого проекта
     executor = Column(JSON, default=dict)
+    # ревьюер проекта: утверждает версии отчёта (может быть не назначен)
+    reviewer_id = Column(Integer, ForeignKey("users.id"))
+    # версия отчёта, зафиксированная при архивации (без FK: таблица создаётся позже)
+    archived_snapshot_id = Column(Integer)
     created_by = Column(Integer, ForeignKey("users.id"))
     updated_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -88,11 +93,15 @@ class Project(Base):
 
     creator = relationship("User", foreign_keys=[created_by])
     updater = relationship("User", foreign_keys=[updated_by])
+    reviewer = relationship("User", foreign_keys=[reviewer_id])
     vulns = relationship("Vulnerability", back_populates="project",
                          cascade="all, delete-orphan")
     members = relationship("ProjectMember", cascade="all, delete-orphan")
     images = relationship("ProjectImage", cascade="all, delete-orphan",
                           order_by="ProjectImage.order_index")
+    snapshots = relationship("ReportSnapshot", back_populates="project",
+                             cascade="all, delete-orphan",
+                             order_by="desc(ReportSnapshot.version)")
 
 
 class ProjectMember(Base):
@@ -170,6 +179,76 @@ class ProjectImage(Base):
     order_index = Column(Integer, default=0)
     created_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ReportSnapshot(Base):
+    """Зафиксированная версия отчёта.
+
+    payload — словарь проекта на момент фиксации, settings — настройки отчёта.
+    DOCX и копии изображений лежат в uploads/snapshots/<project_id>/v<version>/,
+    поэтому последующие правки проекта не меняют уже выпущенную версию.
+    """
+    __tablename__ = "report_snapshots"
+    __table_args__ = (UniqueConstraint("project_id", "version", name="uq_report_snapshot_version"),)
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    status = Column(String(16), nullable=False, default="draft", index=True)
+    comment = Column(Text, default="")
+    review_comment = Column(Text, default="")
+    comments = Column(JSON, default=list)
+    payload = Column(JSON, nullable=False)
+    settings = Column(JSON, nullable=False)
+    checks = Column(JSON, default=dict)
+    files = Column(JSON, default=dict)
+    docx_path = Column(String(512), default="")
+    docx_sha256 = Column(String(64), default="")
+    docx_size = Column(Integer, default=0)
+    pdf_path = Column(String(512), default="")
+    pdf_sha256 = Column(String(64), default="")
+    pdf_size = Column(Integer, default=0)
+    created_by = Column(Integer, ForeignKey("users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    approved_by = Column(Integer, ForeignKey("users.id"))
+    approved_at = Column(DateTime)
+    sent_at = Column(DateTime)
+
+    project = relationship("Project", back_populates="snapshots")
+    creator = relationship("User", foreign_keys=[created_by])
+    approver = relationship("User", foreign_keys=[approved_by])
+
+
+class FindingTemplate(Base):
+    """Типовая находка: общие формулировки, оценка и ссылки на методики.
+
+    В проект копируются значения, поэтому изменение шаблона не переписывает
+    уже выпущенные отчёты.
+    """
+    __tablename__ = "finding_templates"
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(1024), nullable=False, index=True)
+    category = Column(String(256), default="")
+    description = Column(Text, default="")
+    recommendations = Column(Text, default="")
+    cvss_vector = Column(String(256), default="")
+    fstec_k = Column(String(32), default="")
+    fstec_l = Column(String(32), default="")
+    fstec_p = Column(String(32), default="")
+    fstec_e = Column(String(32), default="")
+    fstec_h = Column(String(32), default="")
+    owasp = Column(String(16), default="")
+    wstg = Column(String(16), default="")
+    threat_codes = Column(JSON, default=list)
+    tags = Column(JSON, default=list)
+    language = Column(String(8), default="ru")
+    created_by = Column(Integer, ForeignKey("users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    creator = relationship("User", foreign_keys=[created_by])
 
 
 class AuditEntry(Base):

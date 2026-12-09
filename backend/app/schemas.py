@@ -103,6 +103,7 @@ class ProjectUpdate(BaseModel):
     wireless: Optional[dict] = None
     vuln_sort: Optional[dict] = None
     member_ids: Optional[list[int]] = None
+    reviewer_id: Optional[int] = None
 
 
 # ---------- vulnerabilities ----------
@@ -138,6 +139,74 @@ class VulnCreate(VulnBase):
 class VulnReorder(BaseModel):
     work_type: str
     order: list[int]            # id уязвимостей в нужном порядке
+
+
+# ---------- версии отчёта ----------
+class SnapshotCreate(BaseModel):
+    comment: str = ""
+
+
+class SnapshotUpdate(BaseModel):
+    status: Optional[str] = None
+    comment: Optional[str] = None
+    review_comment: Optional[str] = None
+
+
+class SnapshotCommentIn(BaseModel):
+    target_type: str = "section"
+    target_id: Optional[int] = None
+    target_title: str = ""
+    body: str
+
+
+# ---------- библиотека находок ----------
+class TemplateBase(BaseModel):
+    title: str = ""
+    category: str = ""
+    description: str = ""
+    recommendations: str = ""
+    cvss_vector: str = ""
+    fstec_k: str = ""
+    fstec_l: str = ""
+    fstec_p: str = ""
+    fstec_e: str = ""
+    fstec_h: str = ""
+    owasp: str = ""
+    wstg: str = ""
+    threat_codes: list[str] = []
+    tags: list[str] = []
+    language: str = "ru"
+
+
+class TemplateCreate(TemplateBase):
+    title: str
+
+
+class TemplateUpdate(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    recommendations: Optional[str] = None
+    cvss_vector: Optional[str] = None
+    fstec_k: Optional[str] = None
+    fstec_l: Optional[str] = None
+    fstec_p: Optional[str] = None
+    fstec_e: Optional[str] = None
+    fstec_h: Optional[str] = None
+    owasp: Optional[str] = None
+    wstg: Optional[str] = None
+    threat_codes: Optional[list[str]] = None
+    tags: Optional[list[str]] = None
+    language: Optional[str] = None
+
+
+class VulnFromTemplate(BaseModel):
+    template_id: int
+    work_type: str = "external"
+
+
+class SaveAsTemplate(BaseModel):
+    title: Optional[str] = None
 
 
 # ---------- интеграция Yonote ----------

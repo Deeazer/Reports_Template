@@ -83,6 +83,33 @@ input:disabled,select:disabled,textarea:disabled{background:#f7f8fa;color:#555}
 .pill-role{font-size:11px;padding:2px 8px;border-radius:6px;background:#f0f1f4;color:#334;font-weight:600}
 .pill-role.admin{background:#e2e9f8;color:var(--accent-d)}
 
+/* версии отчёта */
+.snap-draft{background:#eef1f5;color:#445}
+.snap-review{background:#fff3d6;color:#6b4a00}
+.snap-approved{background:#dff0df;color:#224d20}
+.snap-sent{background:#e2e9f8;color:var(--accent-d)}
+.ok-text{color:#2d6a2a}
+.err-text{color:var(--crit)}
+.check-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.check{display:flex;gap:10px;align-items:flex-start;font-size:13px}
+.check-mark{flex:0 0 92px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.02em;padding-top:2px}
+.check.error .check-mark{color:var(--crit)}
+.check.warning .check-mark{color:#8a5a00}
+.check.error{color:#5a1d1d}
+.diff-cell{display:inline-block;max-width:320px;white-space:pre-wrap;word-break:break-word;font-size:12px;vertical-align:top}
+.diff-row{margin:4px 0 0}
+.comment{border-left:2px solid var(--line2,#ddd);padding:8px 0 8px 12px;margin:8px 0}
+.comment-meta{font-size:11px;color:var(--muted);margin-bottom:3px}
+.comment .btn{margin-top:6px}
+.comment-form{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+.comment-form textarea{margin-bottom:8px}
+/* библиотека находок */
+.template-card{display:flex;flex-direction:column}
+.template-desc{font-size:12px;color:var(--muted);margin-top:6px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.picker-list{max-height:60vh;overflow:auto}
+.picker-row{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)}
+.picker-row:last-child{border-bottom:none}
+
 /* login */
 .login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg)}
 .login-card{width:360px;padding:30px;background:#fff;border-radius:16px;border:1px solid var(--line);

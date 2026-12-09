@@ -1,11 +1,13 @@
 import { api, auth } from "../api.js";
 import { state, navigate } from "../main.js";
-import { h, field, select, toast, confirmTyped, badge, debouncePatch, whoLine, fmtDate, deadlineText, deadlineClass } from "../ui.js";
+import { h, field, select, toast, confirmTyped, confirmModal, badge, debouncePatch, whoLine, fmtDate, deadlineText, deadlineClass } from "../ui.js";
 import { vulnCard } from "./vuln.js";
 import { socialTab } from "./social.js";
 import { dosTab } from "./dos.js";
 import { wirelessTab } from "./wireless.js";
 import { historyTab } from "./history.js";
+import { versionsTab } from "./versions.js";
+import { openTemplatePicker } from "./library.js";
 
 export async function renderProject(pid) {
   const p = await api.project(pid);
@@ -33,9 +35,27 @@ export async function renderProject(pid) {
 
   async function toggleArchive() {
     const restore = p.is_archived;
+    if (!restore) {
+      try {
+        const snaps = await api.snapshots(pid);
+        if (!snaps.some(s => s.status === "approved" || s.status === "sent")) {
+          toast("Сначала утвердите версию отчёта: в архив уходит только утверждённый отчёт", true);
+          setTab("versions");
+          return;
+        }
+      } catch (e) { toast(e.message, true); return; }
+      confirmModal("Перенести проект в архив? Правки станут недоступны до восстановления.", async () => {
+        try {
+          await api.archiveProject(pid);
+          toast("Проект перенесён в архив");
+          navigate({ name: "project", id: pid });
+        } catch (e) { toast(e.message, true); }
+      });
+      return;
+    }
     try {
-      await (restore ? api.unarchiveProject(pid) : api.archiveProject(pid));
-      toast(restore ? "Проект возвращён из архива" : "Проект перенесён в архив");
+      await api.unarchiveProject(pid);
+      toast("Проект возвращён из архива");
       navigate({ name: "project", id: pid });
     } catch (e) { toast(e.message, true); }
   }
@@ -70,6 +90,7 @@ export async function renderProject(pid) {
     { key: "model", label: "Модель угроз" },
     ...p.work_types.map(wt => ({ key: "wt_" + wt, label: ref.work_types[wt].title })),
     { key: "results", label: "Итоги (1.4, 3)" },
+    { key: "versions", label: "Версии отчёта" },
     { key: "tools", label: "Инструментарий" },
     { key: "history", label: "История" },
   ];
@@ -90,7 +111,10 @@ export async function renderProject(pid) {
   // Архивный проект открывается только для просмотра: поля и кнопки вкладок
   // блокируются, перетаскивание карточек отключается.
   function lockContent(root) {
-    root.querySelectorAll("input, textarea, select, button").forEach(el => { el.disabled = true; });
+    root.querySelectorAll("input, textarea, select, button").forEach(el => {
+      if (el.hasAttribute("data-lock-skip")) return;
+      el.disabled = true;
+    });
     root.querySelectorAll('[contenteditable="true"]').forEach(el => el.setAttribute("contenteditable", "false"));
     root.querySelectorAll(".drag-handle").forEach(el => el.remove());
   }
@@ -110,6 +134,7 @@ export async function renderProject(pid) {
       content.replaceChildren(resultsTab(p, ref, save));
     }
     else if (key === "tools") content.append(toolsTab(p, save));
+    else if (key === "versions") content.append(await versionsTab(p, manage));
     else if (key === "access") content.append(accessTab(p, users, save));
     else if (key === "history") content.append(await historyTab(p));
     else if (key.startsWith("wt_")) {
@@ -594,6 +619,12 @@ function vulnsTab(p, wt, onChanged) {
   box.append(h("div", { class: "between", style: { marginBottom: "6px" } },
     h("div", {}, h("b", {}, state.ref.work_types[wt].title)),
     !p.is_archived && h("div", { class: "row", style: { gap: "8px" } },
+      h("button", { class: "btn sec", onclick: () => openTemplatePicker(p, wt, (v) => {
+        v._open = true;
+        p.vulns.push(v);
+        onChanged && onChanged();
+        draw();
+      }) }, "Из библиотеки"),
       h("button", { class: "btn sec", onclick: () => openVulnImport(p, wt, reload) }, "Импорт из Yonote"),
       h("button", { class: "btn", onclick: async () => {
         try { const v = await api.addVuln(p.id, { work_type: wt, title: "Новая уязвимость" }); v._open = true; p.vulns.push(v); draw(); }

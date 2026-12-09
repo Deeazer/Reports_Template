@@ -54,6 +54,8 @@ def can_access_project(db: Session, user: "models.User", project: "models.Projec
         return True
     if project.created_by == user.id:
         return True
+    if project.reviewer_id == user.id:
+        return True
     member = (db.query(models.ProjectMember)
               .filter_by(project_id=project.id, user_id=user.id).first())
     return member is not None

@@ -5,6 +5,7 @@ import { renderProjects } from "./views/projects.js";
 import { renderProject } from "./views/project.js";
 import { renderUsers } from "./views/users.js";
 import { renderSettings } from "./views/settings.js";
+import { renderLibrary } from "./views/library.js";
 
 export const state = { ref: null, route: { name: "projects" } };
 
@@ -25,7 +26,7 @@ function hashToRoute() {
   const hsh = location.hash.replace(/^#\//, "");
   const [name, id] = hsh.split("/");
   if (name === "project" && id) return { name: "project", id: +id };
-  if (["projects", "users", "settings"].includes(name)) return { name };
+  if (["projects", "library", "users", "settings"].includes(name)) return { name };
   return { name: "projects" };
 }
 
@@ -35,7 +36,7 @@ function shell(content) {
     class: state.route.name === key ? "active" : "",
     onclick: () => navigate({ name: key }),
   }, label);
-  const nav = h("nav", {}, navBtn("projects", "Проекты"));
+  const nav = h("nav", {}, navBtn("projects", "Проекты"), navBtn("library", "Библиотека"));
   if (auth.isAdmin) { nav.append(navBtn("users", "Пользователи")); }
   // «Настройки» доступны всем: исполнители указывают там свой персональный токен Yonote
   nav.append(navBtn("settings", "Настройки"));
@@ -72,6 +73,7 @@ export async function render() {
     if (r.name === "project") view = await renderProject(r.id);
     else if (r.name === "users") view = await renderUsers();
     else if (r.name === "settings") view = await renderSettings();
+    else if (r.name === "library") view = await renderLibrary();
     else view = await renderProjects();
     if (seq !== renderSeq) return;
     clear(slot); slot.append(view);

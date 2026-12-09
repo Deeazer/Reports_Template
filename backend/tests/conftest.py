@@ -58,6 +58,7 @@ def env():
         "admin": add_user("admin", "admin"),
         "creator": add_user("creator"),
         "member": add_user("member"),
+        "reviewer": add_user("reviewer"),
         "outsider": add_user("outsider"),
     }
     act_as(users["creator"])

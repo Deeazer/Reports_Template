@@ -13,6 +13,8 @@ from sqlalchemy import text
 
 from .db import Base, engine, get_db
 from . import models, schemas, refdata, security, serializers, scoring, audit
+from . import snapshots, readiness
+from . import templates as template_lib
 from .crud_settings import get_all_settings, set_setting, fstec_settings
 from .security import (current_user, require_admin, can_access_project,
                        hash_password, verify_password, create_token)
@@ -152,9 +154,13 @@ def delete_user(uid: int, db: Session = Depends(get_db),
     db.query(models.ProjectMember).filter_by(user_id=u.id).delete()
     db.query(models.Project).filter_by(created_by=u.id).update({"created_by": None})
     db.query(models.Project).filter_by(updated_by=u.id).update({"updated_by": None})
+    db.query(models.Project).filter_by(reviewer_id=u.id).update({"reviewer_id": None})
     db.query(models.Vulnerability).filter_by(created_by=u.id).update({"created_by": None})
     db.query(models.Vulnerability).filter_by(updated_by=u.id).update({"updated_by": None})
     db.query(models.ProjectImage).filter_by(created_by=u.id).update({"created_by": None})
+    db.query(models.ReportSnapshot).filter_by(created_by=u.id).update({"created_by": None})
+    db.query(models.ReportSnapshot).filter_by(approved_by=u.id).update({"approved_by": None})
+    db.query(models.FindingTemplate).filter_by(created_by=u.id).update({"created_by": None})
     # в журнале остаётся снимок имени, ссылка на пользователя снимается
     db.query(models.AuditEntry).filter_by(user_id=u.id).update({"user_id": None})
     db.delete(u); db.commit()
@@ -555,7 +561,7 @@ def list_projects(db: Session = Depends(get_db), user: models.User = Depends(cur
     q = db.query(models.Project).order_by(models.Project.updated_at.desc())
     if user.role != "admin":
         ids = {m.project_id for m in db.query(models.ProjectMember).filter_by(user_id=user.id)}
-        projects = [p for p in q if p.created_by == user.id or p.id in ids]
+        projects = [p for p in q if p.created_by == user.id or p.reviewer_id == user.id or p.id in ids]
     else:
         projects = q.all()
     result = []
@@ -622,9 +628,13 @@ def archive_project(pid: int, db: Session = Depends(get_db),
         raise HTTPException(403, "Архивировать проект может администратор или его создатель")
     if p.is_archived:
         raise HTTPException(400, "Проект уже в архиве")
+    approved = snapshots.latest_approved(db, p.id)
+    if not approved:
+        raise HTTPException(400, "Сначала утвердите версию отчёта: в архив уходит только утверждённый отчёт")
     p.is_archived = True
     p.archived_at = datetime.utcnow()
     p.status = "done"
+    p.archived_snapshot_id = approved.id
     _touch(p, user)
     audit.log(db, user, p.id, "project", p.id, "archive", p.name)
     db.commit(); db.refresh(p)
@@ -641,6 +651,7 @@ def unarchive_project(pid: int, db: Session = Depends(get_db),
         raise HTTPException(400, "Проект не находится в архиве")
     p.is_archived = False
     p.archived_at = None
+    p.archived_snapshot_id = None
     if p.status == "done":
         p.status = "in_progress"
     _touch(p, user)
@@ -655,6 +666,14 @@ def update_project(pid: int, data: schemas.ProjectUpdate, db: Session = Depends(
     p = _load_project(db, pid, user, need_write=True)
     payload = data.model_dump(exclude_unset=True)
     member_ids = payload.pop("member_ids", None)
+    reviewer_set = "reviewer_id" in payload
+    reviewer_id = payload.pop("reviewer_id", None)
+    if reviewer_set and not _can_manage_project(user, p):
+        raise HTTPException(403, "Назначать ревьюера может администратор или создатель проекта")
+    if reviewer_set and reviewer_id is not None:
+        reviewer = db.get(models.User, reviewer_id)
+        if not reviewer or not reviewer.is_active:
+            raise HTTPException(400, "Ревьюер не найден или отключён")
     if "deadline" in payload:
         payload["deadline"] = _check_deadline(payload["deadline"])
     if "status" in payload:
@@ -671,6 +690,9 @@ def update_project(pid: int, data: schemas.ProjectUpdate, db: Session = Depends(
     changed = [k for k, v in payload.items() if getattr(p, k) != v]
     for k, v in payload.items():
         setattr(p, k, v)
+    if reviewer_set and p.reviewer_id != reviewer_id:
+        p.reviewer_id = reviewer_id
+        changed.append("reviewer_id")
     if member_ids is not None and (user.role == "admin" or p.created_by == user.id):
         old = {m.user_id for m in p.members}
         if old != set(member_ids):
@@ -753,7 +775,400 @@ def delete_project(pid: int, db: Session = Depends(get_db), user: models.User = 
     db.delete(p); db.commit()
     # файлы удаляются только после успешного удаления записей
     _remove_upload_files(files)
+    snapshots.delete_project_files(pid)
     return {"ok": True, "deleted": {"vulns": vulns, "images": len(files)}}
+
+
+# --------------------------------------------------------------------------
+# Версии отчёта
+# --------------------------------------------------------------------------
+def _load_snapshot(db, sid, user, need_write=False):
+    s = db.get(models.ReportSnapshot, sid)
+    if not s:
+        raise HTTPException(404, "Версия отчёта не найдена")
+    p = _load_project(db, s.project_id, user, need_write=need_write)
+    return s, p
+
+
+def _is_reviewer(user, p):
+    return p.reviewer_id is not None and p.reviewer_id == user.id
+
+
+def _can_review(user, p):
+    return _can_manage_project(user, p) or _is_reviewer(user, p)
+
+
+def _snapshot_audit(db, user, s, action, fields=None):
+    audit.log(db, user, s.project_id, "snapshot", s.id, action, f"Версия {s.version}", fields)
+
+
+def _snapshot_payload(db, p):
+    return serializers.project_dict(p, with_vulns=True, settings_fstec=fstec_settings(db))
+
+
+@app.get("/api/projects/{pid}/reviewers")
+def project_reviewers(pid: int, db: Session = Depends(get_db),
+                      user: models.User = Depends(current_user)):
+    """Кандидаты в ревьюеры: активные пользователи. Доступно создателю и админу."""
+    p = _load_project(db, pid, user)
+    if not _can_manage_project(user, p):
+        raise HTTPException(403, "Список ревьюеров доступен создателю проекта")
+    users = (db.query(models.User).filter_by(is_active=True)
+             .order_by(models.User.full_name).all())
+    return [{"id": u.id, "full_name": u.short_name, "role": u.role} for u in users]
+
+
+@app.get("/api/projects/{pid}/readiness")
+def project_readiness(pid: int, db: Session = Depends(get_db),
+                      user: models.User = Depends(current_user)):
+    p = _load_project(db, pid, user)
+    return readiness.evaluate(_snapshot_payload(db, p), get_all_settings(db))
+
+
+@app.post("/api/projects/{pid}/snapshots")
+def create_report_snapshot(pid: int, data: schemas.SnapshotCreate,
+                           db: Session = Depends(get_db),
+                           user: models.User = Depends(current_user)):
+    """Зафиксировать текущее состояние проекта как версию отчёта (DOCX в версии)."""
+    p = _load_project(db, pid, user, need_write=True)
+    payload = _snapshot_payload(db, p)
+    settings = get_all_settings(db)
+    s = snapshots.create_snapshot(db, user, p, payload, settings, data.comment)
+    _touch(p, user)
+    _snapshot_audit(db, user, s, "create")
+    db.commit(); db.refresh(s)
+    return snapshots.snapshot_dict(s, with_payload=True, with_checks=True)
+
+
+@app.get("/api/projects/{pid}/snapshots")
+def list_report_snapshots(pid: int, db: Session = Depends(get_db),
+                          user: models.User = Depends(current_user)):
+    _load_project(db, pid, user)
+    rows = (db.query(models.ReportSnapshot).filter_by(project_id=pid)
+            .order_by(models.ReportSnapshot.version.desc()).all())
+    return [snapshots.snapshot_dict(s) for s in rows]
+
+
+@app.get("/api/snapshots/{sid}")
+def get_report_snapshot(sid: int, db: Session = Depends(get_db),
+                        user: models.User = Depends(current_user)):
+    s, _ = _load_snapshot(db, sid, user)
+    return snapshots.snapshot_dict(s, with_payload=True, with_checks=True)
+
+
+@app.patch("/api/snapshots/{sid}")
+def update_report_snapshot(sid: int, data: schemas.SnapshotUpdate,
+                           db: Session = Depends(get_db),
+                           user: models.User = Depends(current_user)):
+    """Комментарии и переходы draft → review → approved → sent."""
+    s, p = _load_snapshot(db, sid, user, need_write=True)
+    payload = data.model_dump(exclude_unset=True)
+    new_status = payload.pop("status", None)
+    changed = []
+    if "comment" in payload:
+        if not (_can_manage_project(user, p) or s.created_by == user.id):
+            raise HTTPException(403, "Комментарий может менять автор версии")
+        if s.status in ("approved", "sent"):
+            raise HTTPException(400, "Утверждённую версию нельзя редактировать")
+        s.comment = payload["comment"] or ""
+        changed.append("comment")
+    if "review_comment" in payload:
+        if s.status in ("approved", "sent"):
+            raise HTTPException(400, "Утверждённую версию нельзя редактировать")
+        if not _can_review(user, p):
+            raise HTTPException(403, "Комментарий проверки может оставить ревьюер")
+        s.review_comment = payload["review_comment"] or ""
+        changed.append("review_comment")
+    if changed:
+        _snapshot_audit(db, user, s, "update", changed)
+
+    if new_status:
+        if new_status == "review":
+            if s.status != "draft":
+                raise HTTPException(400, "На проверку отправляется только черновик")
+            s.status = "review"
+            _snapshot_audit(db, user, s, "submit")
+        elif new_status == "draft":
+            if s.status != "review":
+                raise HTTPException(400, "Вернуть в черновик можно только версию на проверке")
+            if not _can_review(user, p):
+                raise HTTPException(403, "Вернуть версию в работу может ревьюер")
+            s.status = "draft"
+            _snapshot_audit(db, user, s, "return")
+        elif new_status == "approved":
+            if s.status != "review":
+                raise HTTPException(400, "Утверждать можно только версию на проверке")
+            if not _can_review(user, p):
+                raise HTTPException(403, "Утверждает ревьюер проекта или администратор")
+            s.checks = readiness.evaluate(s.payload, s.settings)
+            if not s.checks.get("ready"):
+                errors = [c["message"] for c in s.checks.get("checks", []) if c["level"] == "error"]
+                raise HTTPException(400, "Версия не готова: " + "; ".join(errors[:3]))
+            s.status = "approved"
+            s.approved_by = user.id
+            s.approved_at = datetime.utcnow()
+            _snapshot_audit(db, user, s, "approve")
+        elif new_status == "sent":
+            if s.status != "approved":
+                raise HTTPException(400, "Отправить можно только утверждённую версию")
+            if not _can_review(user, p):
+                raise HTTPException(403, "Отметить отправку может ревьюер или администратор")
+            s.status = "sent"
+            s.sent_at = datetime.utcnow()
+            _snapshot_audit(db, user, s, "send")
+        else:
+            raise HTTPException(400, "Недопустимый статус версии")
+    db.commit(); db.refresh(s)
+    return snapshots.snapshot_dict(s, with_payload=True, with_checks=True)
+
+
+@app.post("/api/snapshots/{sid}/comments")
+def add_snapshot_comment(sid: int, data: schemas.SnapshotCommentIn,
+                         db: Session = Depends(get_db),
+                         user: models.User = Depends(current_user)):
+    """Комментарий ревьюера к версии, разделу или конкретной находке."""
+    s, p = _load_snapshot(db, sid, user, need_write=True)
+    if s.status in ("approved", "sent"):
+        raise HTTPException(400, "Утверждённую версию нельзя комментировать")
+    body = (data.body or "").strip()
+    if not body:
+        raise HTTPException(400, "Комментарий пуст")
+    target_type = data.target_type or "section"
+    if target_type not in ("project", "section", "vuln"):
+        raise HTTPException(400, "Неизвестный объект комментария")
+    target_id = None
+    target_title = (data.target_title or "").strip()
+    if target_type == "vuln":
+        vuln = next((v for v in (s.payload or {}).get("vulns", [])
+                     if v.get("id") == data.target_id), None)
+        if not vuln:
+            raise HTTPException(400, "Находка не найдена в версии")
+        target_id = vuln["id"]
+        target_title = target_title or vuln.get("title", "")
+    elif target_type == "section":
+        if not target_title:
+            raise HTTPException(400, "Укажите раздел")
+    else:
+        target_title = "Проект"
+
+    comment = {
+        "id": uuid.uuid4().hex[:12],
+        "target_type": target_type,
+        "target_id": target_id,
+        "target_title": target_title,
+        "body": body,
+        "author_id": user.id,
+        "author_name": user.short_name,
+        "created_at": datetime.utcnow().isoformat(),
+    }
+    s.comments = list(s.comments or []) + [comment]
+    _snapshot_audit(db, user, s, "comment", [target_title])
+    db.commit(); db.refresh(s)
+    return snapshots.snapshot_dict(s, with_payload=True, with_checks=True)
+
+
+@app.delete("/api/snapshots/{sid}/comments/{cid}")
+def delete_snapshot_comment(sid: int, cid: str, db: Session = Depends(get_db),
+                            user: models.User = Depends(current_user)):
+    s, p = _load_snapshot(db, sid, user, need_write=True)
+    if s.status in ("approved", "sent"):
+        raise HTTPException(400, "Утверждённую версию нельзя редактировать")
+    comments = list(s.comments or [])
+    comment = next((c for c in comments if c.get("id") == cid), None)
+    if not comment:
+        raise HTTPException(404, "Комментарий не найден")
+    if comment.get("author_id") != user.id and not _can_review(user, p):
+        raise HTTPException(403, "Удалить комментарий может автор или ревьюер")
+    s.comments = [c for c in comments if c.get("id") != cid]
+    _snapshot_audit(db, user, s, "uncomment", [comment.get("target_title", "")])
+    db.commit(); db.refresh(s)
+    return snapshots.snapshot_dict(s, with_payload=True, with_checks=True)
+
+
+@app.delete("/api/snapshots/{sid}")
+def delete_report_snapshot(sid: int, db: Session = Depends(get_db),
+                           user: models.User = Depends(current_user)):
+    s, p = _load_snapshot(db, sid, user, need_write=True)
+    if s.status != "draft":
+        raise HTTPException(400, "Удалить можно только черновик версии")
+    if not (_can_manage_project(user, p) or s.created_by == user.id):
+        raise HTTPException(403, "Удалять черновик может автор или создатель проекта")
+    _snapshot_audit(db, user, s, "delete")
+    db.delete(s); db.commit()
+    snapshots.delete_snapshot_files(s)
+    return {"ok": True}
+
+
+@app.get("/api/snapshots/{sid}/report")
+def download_report_snapshot(sid: int, db: Session = Depends(get_db),
+                             user: models.User = Depends(current_user)):
+    s, _ = _load_snapshot(db, sid, user)
+    path = os.path.join(UPLOAD_DIR, s.docx_path) if s.docx_path else ""
+    if not path or not os.path.isfile(path):
+        raise HTTPException(404, "Файл версии не найден")
+    fname = f"Отчет_v{s.version}_{s.project.client_name or s.project.name or 'pentest'}".replace(" ", "_")[:80] + ".docx"
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"}
+    return FileResponse(path, headers=headers,
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+@app.get("/api/snapshots/{sid}/pdf")
+def download_pdf_snapshot(sid: int, db: Session = Depends(get_db),
+                          user: models.User = Depends(current_user)):
+    s, _ = _load_snapshot(db, sid, user)
+    path = os.path.join(UPLOAD_DIR, s.pdf_path) if s.pdf_path else ""
+    if not path or not os.path.isfile(path):
+        raise HTTPException(404, "PDF для этой версии не создан")
+    fname = f"Отчет_v{s.version}_{s.project.client_name or s.project.name or 'pentest'}".replace(" ", "_")[:80] + ".pdf"
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"}
+    return FileResponse(path, headers=headers, media_type="application/pdf")
+
+
+@app.get("/api/snapshots/{sid}/images/{key}")
+def snapshot_image(sid: int, key: str, db: Session = Depends(get_db),
+                   user: models.User = Depends(current_user)):
+    """Копия изображения, зафиксированная вместе с версией отчёта."""
+    s, _ = _load_snapshot(db, sid, user)
+    fname = (s.files or {}).get(key)
+    if not fname:
+        raise HTTPException(404, "Не найдено")
+    path = os.path.join(snapshots.snapshot_dir(s.project_id, s.version), fname)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "Файл отсутствует")
+    return FileResponse(path)
+
+
+@app.get("/api/snapshots/{sid}/diff")
+def diff_report_snapshots(sid: int, against: int = None, db: Session = Depends(get_db),
+                          user: models.User = Depends(current_user)):
+    s, _ = _load_snapshot(db, sid, user)
+    base = None
+    if against:
+        base = (db.query(models.ReportSnapshot)
+                .filter(models.ReportSnapshot.project_id == s.project_id,
+                        models.ReportSnapshot.version == against).first())
+        if not base:
+            raise HTTPException(400, "Версия для сравнения не найдена")
+    else:
+        base = (db.query(models.ReportSnapshot)
+                .filter(models.ReportSnapshot.project_id == s.project_id,
+                        models.ReportSnapshot.version < s.version)
+                .order_by(models.ReportSnapshot.version.desc()).first())
+    if not base:
+        return {"from": None, "to": s.version, "project": [],
+                "findings": {"added": [], "removed": [], "changed": []}}
+    d = snapshots.diff_payload(base.payload or {}, s.payload or {})
+    d["from"] = base.version
+    d["to"] = s.version
+    return d
+
+
+# --------------------------------------------------------------------------
+# Библиотека находок
+# --------------------------------------------------------------------------
+@app.get("/api/templates")
+def list_templates(q: str = "", tag: str = "", db: Session = Depends(get_db),
+                   user: models.User = Depends(current_user)):
+    rows = db.query(models.FindingTemplate).order_by(models.FindingTemplate.title).all()
+    needle = (q or "").strip().lower()
+    if needle:
+        rows = [t for t in rows if needle in (t.title or "").lower()
+                or needle in (t.description or "").lower()
+                or needle in (t.category or "").lower()]
+    if tag:
+        rows = [t for t in rows if tag in (t.tags or [])]
+    return [template_lib.template_dict(t) for t in rows]
+
+
+@app.post("/api/templates")
+def create_template(data: schemas.TemplateCreate, db: Session = Depends(get_db),
+                    user: models.User = Depends(current_user)):
+    title = (data.title or "").strip()
+    if not title:
+        raise HTTPException(400, "У шаблона должно быть название")
+    t = models.FindingTemplate(created_by=user.id, **{**data.model_dump(), "title": title})
+    db.add(t); db.commit(); db.refresh(t)
+    return template_lib.template_dict(t)
+
+
+@app.get("/api/templates/{tid}")
+def get_template(tid: int, db: Session = Depends(get_db),
+                 user: models.User = Depends(current_user)):
+    t = db.get(models.FindingTemplate, tid)
+    if not t:
+        raise HTTPException(404, "Шаблон не найден")
+    return template_lib.template_dict(t)
+
+
+@app.patch("/api/templates/{tid}")
+def update_template(tid: int, data: schemas.TemplateUpdate, db: Session = Depends(get_db),
+                    user: models.User = Depends(current_user)):
+    t = db.get(models.FindingTemplate, tid)
+    if not t:
+        raise HTTPException(404, "Шаблон не найден")
+    if user.role != "admin" and t.created_by != user.id:
+        raise HTTPException(403, "Изменять шаблон может автор или администратор")
+    payload = data.model_dump(exclude_unset=True)
+    if "title" in payload:
+        payload["title"] = (payload["title"] or "").strip()
+        if not payload["title"]:
+            raise HTTPException(400, "У шаблона должно быть название")
+    for k, v in payload.items():
+        setattr(t, k, v)
+    db.commit(); db.refresh(t)
+    return template_lib.template_dict(t)
+
+
+@app.delete("/api/templates/{tid}")
+def delete_template(tid: int, db: Session = Depends(get_db),
+                    user: models.User = Depends(current_user)):
+    t = db.get(models.FindingTemplate, tid)
+    if not t:
+        raise HTTPException(404, "Шаблон не найден")
+    if user.role != "admin" and t.created_by != user.id:
+        raise HTTPException(403, "Удалять шаблон может автор или администратор")
+    db.delete(t); db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/projects/{pid}/vulns/from-template")
+def add_vuln_from_template(pid: int, data: schemas.VulnFromTemplate,
+                           db: Session = Depends(get_db),
+                           user: models.User = Depends(current_user)):
+    """Вставка шаблона в проект: значения копируются, связь с шаблоном не хранится."""
+    p = _load_project(db, pid, user, need_write=True)
+    t = db.get(models.FindingTemplate, data.template_id)
+    if not t:
+        raise HTTPException(404, "Шаблон не найден")
+    work_types = refdata.enabled_work_types([data.work_type])
+    if not work_types:
+        raise HTTPException(400, "Этот вид работ отключён")
+    wt = work_types[0]
+    n = db.query(models.Vulnerability).filter_by(project_id=pid, work_type=wt).count()
+    fields = template_lib.vuln_fields_from_template(t)
+    v = models.Vulnerability(project_id=pid, work_type=wt, order_index=n,
+                             created_by=user.id, updated_by=user.id, **fields)
+    db.add(v); db.flush()
+    _touch(p, user)
+    audit.log(db, user, pid, "vuln", v.id, "create", v.title, ["из библиотеки"])
+    db.commit(); db.refresh(v)
+    return serializers.vuln_dict(v, fstec_settings(db))
+
+
+@app.post("/api/vulns/{vid}/save-as-template")
+def save_vuln_as_template(vid: int, data: schemas.SaveAsTemplate,
+                          db: Session = Depends(get_db),
+                          user: models.User = Depends(current_user)):
+    v = db.get(models.Vulnerability, vid)
+    if not v:
+        raise HTTPException(404, "Уязвимость не найдена")
+    _load_project(db, v.project_id, user, need_write=True)
+    fields = template_lib.template_from_vuln(v, data.title)
+    if not fields["title"]:
+        raise HTTPException(400, "Сначала заполните название находки")
+    t = models.FindingTemplate(created_by=user.id, **fields)
+    db.add(t); db.commit(); db.refresh(t)
+    return template_lib.template_dict(t)
 
 
 # --------------------------------------------------------------------------

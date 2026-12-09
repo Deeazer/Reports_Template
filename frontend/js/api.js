@@ -66,6 +66,32 @@ export const api = {
   unarchiveProject: (id) => req("POST", `/projects/${id}/unarchive`),
   completeThreats: (id) => req("POST", `/projects/${id}/threats/complete`),
   history: (id) => req("GET", `/projects/${id}/history`),
+  reviewers: (pid) => req("GET", `/projects/${pid}/reviewers`),
+  readiness: (pid) => req("GET", `/projects/${pid}/readiness`),
+  snapshots: (pid) => req("GET", `/projects/${pid}/snapshots`),
+  snapshot: (sid) => req("GET", `/snapshots/${sid}`),
+  createSnapshot: (pid, d) => req("POST", `/projects/${pid}/snapshots`, d),
+  updateSnapshot: (sid, d) => req("PATCH", `/snapshots/${sid}`, d),
+  deleteSnapshot: (sid) => req("DELETE", `/snapshots/${sid}`),
+  addSnapshotComment: (sid, d) => req("POST", `/snapshots/${sid}/comments`, d),
+  deleteSnapshotComment: (sid, cid) => req("DELETE", `/snapshots/${sid}/comments/${cid}`),
+  snapshotDiff: (sid, against) => req("GET", `/snapshots/${sid}/diff` + (against ? "?against=" + against : "")),
+  snapshotReportUrl: (sid) => `/api/snapshots/${sid}/report`,
+
+  templates: (q, tag) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (tag) params.set("tag", tag);
+    const qs = params.toString();
+    return req("GET", "/templates" + (qs ? "?" + qs : ""));
+  },
+  template: (id) => req("GET", "/templates/" + id),
+  createTemplate: (d) => req("POST", "/templates", d),
+  updateTemplate: (id, d) => req("PATCH", "/templates/" + id, d),
+  deleteTemplate: (id) => req("DELETE", "/templates/" + id),
+  addFromTemplate: (pid, template_id, work_type) =>
+    req("POST", `/projects/${pid}/vulns/from-template`, { template_id, work_type }),
+  saveAsTemplate: (vid, title) => req("POST", `/vulns/${vid}/save-as-template`, { title }),
   uploadProjectImage: (pid, file, section, caption) => {
     const fd = new FormData(); fd.append("file", file); fd.append("section", section); fd.append("caption", caption || "");
     return req("POST", `/projects/${pid}/images`, fd, true);
@@ -86,6 +112,24 @@ export const api = {
   deleteImage: (id) => req("DELETE", "/images/" + id),
 
   reportUrl: (pid) => `/api/projects/${pid}/report`,
+  downloadSnapshot: async (sid, name) => {
+    const res = await fetch(`/api/snapshots/${sid}/report`, { headers: { Authorization: "Bearer " + auth.token } });
+    if (!res.ok) throw new Error("Файл версии не найден");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = name || "Отчет.docx";
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
+  downloadSnapshotPdf: async (sid, name) => {
+    const res = await fetch(`/api/snapshots/${sid}/pdf`, { headers: { Authorization: "Bearer " + auth.token } });
+    if (!res.ok) throw new Error("PDF для этой версии не создан");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = name || "Отчет.pdf";
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
   downloadReport: async (pid, name) => {
     const res = await fetch(api.reportUrl(pid), { headers: { Authorization: "Bearer " + auth.token } });
     if (!res.ok) throw new Error("Не удалось сформировать отчёт");
