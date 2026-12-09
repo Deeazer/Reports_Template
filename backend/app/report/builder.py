@@ -38,6 +38,15 @@ def _risk_color(level):
     return R.COLORS.get(level, "FFFFFF")
 
 
+def _project_executor(p, settings):
+    """Исполнитель проекта; для старых проектов без своих данных — из настроек."""
+    own = p.get("executor") or {}
+    if own:
+        return {"name": own.get("name", ""), "requisites": own.get("requisites", "")}
+    default = settings.get("executor") or {}
+    return {"name": default.get("name", ""), "requisites": default.get("requisites", "")}
+
+
 # builder работает со словарём image из serializers (url=/api/images/ID),
 # но нам нужен файл на диске; передаём отдельную карту id->filename (см. _image_path)
 _IMG_MAP = {}
@@ -119,10 +128,11 @@ def _title_page(doc, p, settings):
     t = _make_table(doc, 5)
     _header_row(t, ["Наименование организации", "Должность", "Фамилия, имя, отчество", "Подпись", "Дата"],
                 widths=[45, 35, 45, 25, 25])
-    # подписанты вводятся в проекте; организация по умолчанию — Заказчик / Исполнитель из настроек
+    # подписанты вводятся в проекте; организация по умолчанию — Заказчик / Исполнитель проекта
     approvals = p.get("approvals") or []
+    executor = _project_executor(p, settings)
     default_org = {"client": p.get("client_name") or "",
-                   "executor": (settings.get("executor") or {}).get("name", "")}
+                   "executor": executor["name"]}
     for side, label in (("client", "Со стороны Заказчика"), ("executor", "Со стороны Исполнителя")):
         row = t.add_row()
         H.fill_cell(row.cells[0].merge(row.cells[4]), label, bold=True, italic=True)
@@ -196,17 +206,18 @@ def _section_general(doc, p, settings, summary):
     _header_row(t, ["ЗАКАЗЧИК", "ИСПОЛНИТЕЛЬ"], widths=[90, 90])
     row = t.add_row()
     H.fill_cell(row.cells[0], (p.get("client_name") or "") + "\n" + (p.get("client_requisites") or ""))
-    ex = settings.get("executor", {})
-    H.fill_cell(row.cells[1], (ex.get("name", "") + "\n" + ex.get("requisites", "")))
+    ex = _project_executor(p, settings)
+    H.fill_cell(row.cells[1], (ex["name"] + "\n" + ex["requisites"]).strip())
 
     H.heading2(doc, "Исполнители тестирования на проникновение", "1.7")
     H.caption(doc, "Таблица 1.7.1 – Специалисты со стороны Исполнителя")
     t = _make_table(doc, 3)
     _header_row(t, ["Наименование организации", "Должность", "Фамилия, имя, отчество"], widths=[55, 70, 55])
     execs = p.get("executors") or [{}]
+    executor_name = _project_executor(p, settings)["name"]
     for e in execs:
         row = t.add_row()
-        H.fill_cell(row.cells[0], e.get("org", settings.get("executor", {}).get("name", "")))
+        H.fill_cell(row.cells[0], e.get("org") or executor_name)
         H.fill_cell(row.cells[1], e.get("position", "Специалист по информационной безопасности"))
         H.fill_cell(row.cells[2], e.get("name", ""))
 

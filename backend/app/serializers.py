@@ -1,5 +1,14 @@
 """Превращает ORM-объекты в dict и добавляет вычисляемые поля."""
+from datetime import date, datetime, timedelta, timezone
+
 from . import models, scoring
+
+# Дедлайн — календарная дата; сутки считаем по Москве (UTC+3 без перехода).
+MSK = timezone(timedelta(hours=3))
+
+
+def _today():
+    return datetime.now(MSK).date()
 
 
 def _name(u):
@@ -8,6 +17,30 @@ def _name(u):
 
 def _ts(dt):
     return dt.isoformat() if dt else None
+
+
+def _deadline(p):
+    """Состояние дедлайна для списка проектов и карточки.
+
+    closed — проект завершён или в архиве: срок больше не отслеживается.
+    """
+    raw = p.deadline or ""
+    if not raw:
+        return "", "none", None
+    try:
+        due = date.fromisoformat(raw)
+    except ValueError:
+        return raw, "invalid", None
+    days = (due - _today()).days
+    if p.is_archived or p.status == "done":
+        return raw, "closed", days
+    if days < 0:
+        return raw, "overdue", days
+    if days == 0:
+        return raw, "today", days
+    if days <= 3:
+        return raw, "soon", days
+    return raw, "ok", days
 
 
 def vuln_dict(v: "models.Vulnerability", settings_fstec=None) -> dict:
@@ -54,6 +87,7 @@ def vuln_dict(v: "models.Vulnerability", settings_fstec=None) -> dict:
 
 
 def project_dict(p: "models.Project", with_vulns=True, settings_fstec=None) -> dict:
+    deadline, deadline_state, deadline_days = _deadline(p)
     d = {
         "id": p.id,
         "name": p.name,
@@ -64,14 +98,20 @@ def project_dict(p: "models.Project", with_vulns=True, settings_fstec=None) -> d
         "work_types": p.work_types or [],
         "period_from": p.period_from,
         "period_to": p.period_to,
+        "deadline": deadline,
+        "deadline_state": deadline_state,
+        "deadline_days": deadline_days,
         "tech_sites": p.tech_sites,
         "status": p.status,
+        "is_archived": bool(p.is_archived),
+        "archived_at": _ts(p.archived_at),
         "intruders": p.intruders or [],
         "interfaces": p.interfaces or [],
         "active_interfaces": scoring.active_interfaces(p.interfaces or [], p.work_types or []),
         "threats": p.threats or [],
         "tools": p.tools or [],
         "executors": p.executors or [],
+        "executor": p.executor or {},
         "scope": p.scope or {},
         "approvals": p.approvals or [],
         "security_notes": p.security_notes or {},

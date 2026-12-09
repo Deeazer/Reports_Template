@@ -70,13 +70,23 @@ tr:hover td{background:#fafbfc}
 .b-Информативный,.b-Информативная{background:var(--blue)}
 .b-Критическая{background:var(--crit)}
 .chip{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px}
+
+/* дедлайны и архив */
+.deadline{font-size:12px;color:var(--muted);margin-top:6px}
+.deadline.overdue{color:var(--crit);font-weight:600}
+.deadline.today,.deadline.soon{color:#8a5a00;font-weight:600}
+.deadline-summary{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.deadline-summary .deadline{margin:0;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid var(--line)}
+.notice{background:#eef2fb;border-left:3px solid var(--accent);border-radius:8px;padding:10px 14px;
+  margin-bottom:14px;font-size:13px}
+input:disabled,select:disabled,textarea:disabled{background:#f7f8fa;color:#555}
 .pill-role{font-size:11px;padding:2px 8px;border-radius:6px;background:#f0f1f4;color:#334;font-weight:600}
 .pill-role.admin{background:#e2e9f8;color:var(--accent-d)}
 
 /* login */
-.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:
-  linear-gradient(135deg,#fff 0%,#eaf0fb 100%)}
-.login-card{width:360px;padding:30px;background:#fff;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.12)}
+.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+.login-card{width:360px;padding:30px;background:#fff;border-radius:16px;border:1px solid var(--line);
+  box-shadow:0 8px 24px rgba(0,0,0,.08)}
 .login-card h1{font-size:19px;margin:0 0 4px}
 .login-card p{color:var(--muted);margin:0 0 20px;font-size:13px}
 

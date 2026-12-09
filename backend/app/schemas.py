@@ -72,6 +72,7 @@ class ProjectBase(BaseModel):
 class ProjectCreate(BaseModel):
     name: str
     client_name: str = ""
+    deadline: str = ""
     work_types: list[str] = ["external", "internal"]
     test_methods: list[str] = ["black", "grey"]
 
@@ -85,6 +86,7 @@ class ProjectUpdate(BaseModel):
     work_types: Optional[list[str]] = None
     period_from: Optional[str] = None
     period_to: Optional[str] = None
+    deadline: Optional[str] = None
     tech_sites: Optional[str] = None
     status: Optional[str] = None
     intruders: Optional[list[dict]] = None
@@ -92,6 +94,7 @@ class ProjectUpdate(BaseModel):
     threats: Optional[list[dict]] = None
     tools: Optional[list[dict]] = None
     executors: Optional[list[dict]] = None
+    executor: Optional[dict] = None
     scope: Optional[dict] = None
     approvals: Optional[list[dict]] = None
     security_notes: Optional[dict] = None

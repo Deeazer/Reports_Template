@@ -100,6 +100,39 @@ export function fmtDate(iso) {
   return d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+// Дата без времени: ISO-дата дедлайна или ISO-метка сервера
+export function fmtDay(iso) {
+  if (!iso) return "";
+  const d = new Date(String(iso).slice(0, 10) + "T00:00:00");
+  if (isNaN(d)) return String(iso).slice(0, 10);
+  return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function daysWord(n) {
+  n = Math.abs(n) % 100;
+  if (n >= 11 && n <= 14) return "дней";
+  n %= 10;
+  if (n === 1) return "день";
+  if (n >= 2 && n <= 4) return "дня";
+  return "дней";
+}
+
+// Подпись дедлайна для карточки проекта. Для завершённых и архивных
+// проектов срок не подсвечивается.
+export function deadlineText(p) {
+  if (!p.deadline) return "";
+  const day = fmtDay(p.deadline);
+  if (p.deadline_state === "overdue") return `Дедлайн ${day}: просрочен на ${Math.abs(p.deadline_days)} ${daysWord(p.deadline_days)}`;
+  if (p.deadline_state === "today") return `Дедлайн сегодня, ${day}`;
+  if (p.deadline_state === "soon") return `Дедлайн ${day}: через ${p.deadline_days} ${daysWord(p.deadline_days)}`;
+  if (p.deadline_state === "closed") return "";
+  return `Дедлайн ${day}`;
+}
+
+export function deadlineClass(p) {
+  return ["overdue", "today", "soon"].includes(p.deadline_state) ? "deadline " + p.deadline_state : "deadline";
+}
+
 // Строка «Добавил: … · Изменил: …» для проекта или уязвимости
 export function whoLine(o) {
   const parts = [];

@@ -18,8 +18,9 @@ const FIELD_LABELS = {
   fstec_k: "K", fstec_l: "L", fstec_p: "P", fstec_e: "E", fstec_h: "H", poc: "Proof of Concept",
   exploitation_result: "результаты эксплуатации", recommendations: "рекомендации", owasp: "категория OWASP Top 10", wstg: "категория OWASP WSTG",
   order_index: "порядок", work_type: "вид работ", images_poc: "изображения PoC", images_result: "изображения результатов",
+  deadline: "дедлайн", executor: "исполнитель и реквизиты (1.6)",
 };
-const ACTIONS = { create: "добавил", update: "изменил", delete: "удалил" };
+const ACTIONS = { create: "добавил", update: "изменил", delete: "удалил", archive: "архивировал", unarchive: "вернул из архива" };
 const ENTITY = { project: "проект", vuln: "уязвимость" };
 
 function describe(e) {

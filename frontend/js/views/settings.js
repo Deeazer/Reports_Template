@@ -11,9 +11,9 @@ export async function renderSettings() {
   const exName = h("input", { value: ex.name || "" });
   const exReq = h("textarea", { style: { minHeight: "140px" } }, ex.requisites || "");
   if (auth.isAdmin) wrap.append(h("div", { class: "card pad", style: { marginBottom: "16px" } },
-    h("h3", { style: { marginTop: 0 } }, "Реквизиты Исполнителя"),
-    h("p", { class: "muted" }, "Подставляются в раздел 1.6 «Реквизиты сторон» всех новых отчётов."),
-    field("Наименование организации", exName),
+    h("h3", { style: { marginTop: 0 } }, "Исполнитель по умолчанию"),
+    h("p", { class: "muted" }, "Подставляется в новые проекты. В каждом проекте исполнителя и его реквизиты можно изменить на вкладке «Общие»."),
+    field("Наименование организации по умолчанию", exName),
     field("Реквизиты (каждый пункт с новой строки)", exReq),
     h("button", { class: "btn", onclick: async () => { try { await api.saveSetting("executor", { name: exName.value, requisites: exReq.value }); toast("Сохранено"); } catch (e) { toast(e.message, true); } } }, "Сохранить")));
 
@@ -46,7 +46,7 @@ export async function renderSettings() {
   } });
   if (auth.isAdmin) wrap.append(h("div", { class: "card pad", style: { marginBottom: "16px" } },
     h("h3", { style: { marginTop: 0 } }, "Перечень угроз БДУ ФСТЭК России"),
-    h("p", { class: "muted" }, "Загрузите файл thrlist.xlsx с bdu.fstec.ru (раздел «Угрозы» → выгрузка в Excel). Каталог угроз по умолчанию и каталоги проектов дополнятся новыми угрозами; у угроз заполнятся пустые поля — нарушители (по источнику угрозы), нарушаемые свойства, последствия и интерфейсы (по объекту воздействия). Заполненные вручную значения не меняются."),
+    h("p", { class: "muted" }, "Файл thrlist.xlsx с bdu.fstec.ru (раздел «Угрозы», выгрузка в Excel). Новые угрозы добавятся в каталог и в проекты; пустые поля заполнятся по данным БДУ. Заполненные вручную значения не меняются."),
     h("div", { class: "row" }, h("button", { class: "btn", onclick: () => bduFile.click() }, "Загрузить thrlist.xlsx"), bduInfo, bduFile)));
 
   // Интеграция с Yonote (yonote.ru)
@@ -62,7 +62,7 @@ export async function renderSettings() {
   ];
   const jsonCard = h("div", { class: "card pad" },
     h("h3", { style: { marginTop: 0 } }, "Справочники по умолчанию"),
-    h("p", { class: "muted" }, "Копируются в каждый новый проект. Редактирование в формате JSON — для опытных пользователей."));
+    h("p", { class: "muted" }, "Копируются в каждый новый проект. Редактирование в JSON."));
   sections.forEach(([key, label]) => {
     const ta = h("textarea", { style: { minHeight: "120px", fontFamily: "monospace", fontSize: "12px" } }, JSON.stringify(s[key], null, 1));
     jsonCard.append(h("details", { style: { marginBottom: "10px" } },
@@ -120,8 +120,8 @@ async function yonoteCard() {
   };
 
   const hint = isAdmin
-    ? "Импорт из базы знаний Yonote (yonote.ru). Адрес пространства и коллекция по умолчанию — общие для всех. API-токен у каждого пользователя свой: создайте его в Yonote (Настройки → API-токены) и вставьте здесь. Картинки из блоков Proof of Concept и «Результаты эксплуатации» переносятся в карточку уязвимости."
-    : "Укажите свой персональный API-токен Yonote (в Yonote: Настройки → API-токены). Адрес пространства задаёт администратор. Импорт идёт под вашим токеном — вы видите те коллекции и документы, к которым у вас есть доступ в Yonote.";
+    ? "Импорт из базы знаний Yonote (yonote.ru). Адрес пространства и коллекция общие; API-токен у каждого свой — создайте его в Yonote (Настройки → API-токены). Картинки из блоков Proof of Concept и «Результаты эксплуатации» переносятся в уязвимость."
+    : "Персональный API-токен Yonote (Настройки → API-токены). Адрес пространства задаёт администратор. Импорт видит только доступные вам коллекции и документы.";
 
   const children = [
     h("h3", { style: { marginTop: 0 } }, "Интеграция с Yonote"),

@@ -75,6 +75,12 @@ class Project(Base):
     # режим сортировки уязвимостей по видам работ: {work_type: "auto"|"manual"}.
     # auto (по умолчанию) — по уровню риска; manual — порядок задан перетаскиванием.
     vuln_sort = Column(JSON, default=dict)
+    # срок сдачи проекта (ISO-дата) и признак ручной архивации
+    deadline = Column(String(10), default="")
+    is_archived = Column(Boolean, default=False, nullable=False, index=True)
+    archived_at = Column(DateTime)
+    # организация-исполнитель и её реквизиты для раздела 1.6 этого проекта
+    executor = Column(JSON, default=dict)
     created_by = Column(Integer, ForeignKey("users.id"))
     updated_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -1,6 +1,6 @@
 import { api, auth } from "../api.js";
 import { state, navigate } from "../main.js";
-import { h, field, select, toast, confirmModal, confirmTyped, badge, debouncePatch, whoLine } from "../ui.js";
+import { h, field, select, toast, confirmTyped, badge, debouncePatch, whoLine, fmtDate, deadlineText, deadlineClass } from "../ui.js";
 import { vulnCard } from "./vuln.js";
 import { socialTab } from "./social.js";
 import { dosTab } from "./dos.js";
@@ -17,6 +17,7 @@ export async function renderProject(pid) {
   const meta = h("div", { style: { marginTop: "4px" } });
   const refreshMeta = () => meta.replaceChildren(whoLine(p));
   const save = debouncePatch(async (patch) => {
+    if (p.is_archived) return;
     try {
       const r = await api.updateProject(pid, patch);
       // отправленные поля остаются локальными: редакторы держат ссылки на эти массивы,
@@ -28,18 +29,39 @@ export async function renderProject(pid) {
   }, 700);
   refreshMeta();
   const upd = (key) => (val) => { p[key] = val; save({ [key]: val }); };
+  const manage = auth.isAdmin || p.created_by === auth.user.id;
+
+  async function toggleArchive() {
+    const restore = p.is_archived;
+    try {
+      await (restore ? api.unarchiveProject(pid) : api.archiveProject(pid));
+      toast(restore ? "Проект возвращён из архива" : "Проект перенесён в архив");
+      navigate({ name: "project", id: pid });
+    } catch (e) { toast(e.message, true); }
+  }
 
   // header
+  const headerActions = [
+    h("button", { class: "btn sec", onclick: () => doDownload(p) }, "Скачать отчёт (.docx)"),
+  ];
+  if (manage) headerActions.push(h("button", { class: "btn sec", onclick: toggleArchive },
+    p.is_archived ? "Вернуть из архива" : "В архив"));
+  if (manage) headerActions.push(h("button", { class: "btn danger", onclick: () => deleteProject(p, () => navigate({ name: "projects" })) }, "Удалить проект"));
+
   wrap.append(h("div", { class: "between", style: { marginBottom: "10px" } },
     h("div", {},
       h("a", { onclick: () => navigate({ name: "projects" }), style: { cursor: "pointer" } }, "← Проекты"),
       h("h2", { style: { margin: "6px 0 0" } }, p.name),
-      h("div", { class: "muted" }, p.client_name || ""), meta),
-    h("div", { class: "row" },
-      h("button", { class: "btn sec", onclick: () => doDownload(p) }, "⭳ Скачать отчёт (.docx)"),
-      (auth.isAdmin || p.created_by === auth.user.id) &&
-        h("button", { class: "btn danger", onclick: () => deleteProject(p, () => navigate({ name: "projects" })) }, "Удалить проект"),
-    )));
+      h("div", { class: "muted" }, p.client_name || ""),
+      h("div", { class: "row", style: { marginTop: "6px" } },
+        h("span", { class: "chip" }, (ref.project_statuses || {})[p.status] || p.status),
+        p.is_archived && h("span", { class: "chip" }, "В архиве")),
+      deadlineText(p) && h("div", { class: deadlineClass(p) }, deadlineText(p)),
+      meta),
+    h("div", { class: "row", style: { flexWrap: "wrap", justifyContent: "flex-end" } }, ...headerActions)));
+
+  if (p.is_archived) wrap.append(h("div", { class: "notice" },
+    `Проект в архиве с ${fmtDate(p.archived_at)}. Доступен просмотр, история и выгрузка отчёта.`));
 
   // tabs
   const tabs = [
@@ -60,10 +82,18 @@ export async function renderProject(pid) {
   const setTab = (key) => {
     active = key;
     [...tabBar.children].forEach(b => b.classList.toggle("active", b.dataset.key === key));
-    renderTab(key);
+    renderTab(key).then(() => { if (p.is_archived) lockContent(content); });
   };
   tabs.forEach(t => tabBar.append(h("button", { "data-key": t.key, onclick: () => setTab(t.key) }, t.label)));
   wrap.append(tabBar, content);
+
+  // Архивный проект открывается только для просмотра: поля и кнопки вкладок
+  // блокируются, перетаскивание карточек отключается.
+  function lockContent(root) {
+    root.querySelectorAll("input, textarea, select, button").forEach(el => { el.disabled = true; });
+    root.querySelectorAll('[contenteditable="true"]').forEach(el => el.setAttribute("contenteditable", "false"));
+    root.querySelectorAll(".drag-handle").forEach(el => el.remove());
+  }
 
   async function renderTab(key) {
     content.replaceChildren();
@@ -130,15 +160,30 @@ function generalTab(p, ref, upd) {
     h("div", { class: "cols2" },
       field("Наименование Заказчика", h("input", { value: p.client_name, oninput: e => upd("client_name")(e.target.value) })),
       field("Методы тестирования", methodsBox)),
+    h("div", { class: "cols2" },
+      field("Статус", select(Object.entries(ref.project_statuses || {}).map(([value, label]) => ({ value, label })),
+        p.status, v => upd("status")(v))),
+      field("Дедлайн", h("input", { type: "date", value: p.deadline || "", onchange: e => upd("deadline")(e.target.value) }))),
     field("Описание объекта оценки (п. 1.1)", h("textarea", { placeholder: "Оставьте пустым — будет сформировано автоматически", oninput: e => upd("object_description")(e.target.value) }, p.object_description || "")),
     field("Технологические участки (п. 1.3)", h("textarea", { oninput: e => upd("tech_sites")(e.target.value) }, p.tech_sites || "")),
     h("div", { class: "cols2" },
       field("Период работ — с", h("input", { value: p.period_from, placeholder: "03.09.2026", oninput: e => upd("period_from")(e.target.value) })),
       field("Период работ — по", h("input", { value: p.period_to, placeholder: "21.10.2026", oninput: e => upd("period_to")(e.target.value) }))),
     field("Реквизиты Заказчика (п. 1.6)", h("textarea", { oninput: e => upd("client_requisites")(e.target.value) }, p.client_requisites || "")),
+    executorEditor(p, upd),
     executorsEditor(p, upd),
     approvalsEditor(p, upd),
   );
+}
+
+// Организация-исполнитель и её реквизиты для раздела 1.6 этого проекта
+function executorEditor(p, upd) {
+  const ex = p.executor = p.executor || {};
+  const changed = () => upd("executor")({ name: ex.name || "", requisites: ex.requisites || "" });
+  return h("div", {},
+    h("div", { style: { fontWeight: 600, fontSize: "12px", color: "var(--muted)", margin: "14px 0 6px" } }, "ИСПОЛНИТЕЛЬ (п. 1.6)"),
+    field("Организация", h("input", { value: ex.name || "", oninput: e => { ex.name = e.target.value; changed(); } })),
+    field("Реквизиты (каждый пункт с новой строки)", h("textarea", { oninput: e => { ex.requisites = e.target.value; changed(); } }, ex.requisites || "")));
 }
 
 // Лист согласования на титульном листе
@@ -151,7 +196,7 @@ function approvalsEditor(p, upd) {
     (p.approvals || []).forEach((a, i) => {
       box.append(h("div", { class: "row", style: { marginBottom: "6px" } },
         select(sides, a.side, v => { a.side = v; changed(); }),
-        h("input", { value: a.org || "", placeholder: "Организация (по умолчанию — из проекта/настроек)", oninput: e => { a.org = e.target.value; changed(); } }),
+        h("input", { value: a.org || "", placeholder: "Организация (по умолчанию — из проекта)", oninput: e => { a.org = e.target.value; changed(); } }),
         h("input", { value: a.position || "", placeholder: "Должность", oninput: e => { a.position = e.target.value; changed(); } }),
         h("input", { value: a.name || "", placeholder: "Ф.И.О.", oninput: e => { a.name = e.target.value; changed(); } }),
         h("input", { value: a.date || "", placeholder: "Дата", style: { maxWidth: "120px" }, oninput: e => { a.date = e.target.value; changed(); } }),
@@ -396,7 +441,7 @@ const SEV_RANK = { "Критическая": 0, "Высокая": 1, "Средн
 async function openVulnImport(p, wt, reload) {
   const bg = h("div", { class: "modal-bg" });
   const close = () => bg.remove();
-  const treeBox = h("div", { style: { maxHeight: "360px", overflow: "auto", border: "1px solid var(--line2)", borderRadius: "8px", padding: "6px 10px" } });
+  const treeBox = h("div", { style: { maxHeight: "360px", overflow: "auto", border: "1px solid var(--line)", borderRadius: "8px", padding: "6px 10px" } });
   const result = h("div", { style: { marginTop: "8px" } });
   const chosen = new Set();
   const importBtn = h("button", { class: "btn", onclick: doImport }, "Импортировать в «" + state.ref.work_types[wt].title + "»");
@@ -464,8 +509,8 @@ async function openVulnImport(p, wt, reload) {
       const ok = r.results.filter(x => x.ok), bad = r.results.filter(x => !x.ok);
       result.replaceChildren(
         h("div", {}, `Импортировано уязвимостей: ${r.imported}`),
-        ...ok.map(x => h("div", { class: "muted", style: { fontSize: "12px" } }, `✓ ${x.title}`)),
-        ...bad.map(x => h("div", { style: { color: "var(--crit)", fontSize: "12px" } }, `✗ ${x.document_id}: ${x.error}`)));
+        ...ok.map(x => h("div", { class: "muted", style: { fontSize: "12px" } }, x.title)),
+        ...bad.map(x => h("div", { style: { color: "var(--crit)", fontSize: "12px" } }, `Не удалось: ${x.document_id}. ${x.error}`)));
       if (r.imported) { toast(`Импортировано: ${r.imported}`); setTimeout(() => { close(); reload && reload(); }, 1200); }
     } catch (e) { toast(e.message, true); }
     importBtn.disabled = false; importBtn.textContent = "Импортировать в «" + state.ref.work_types[wt].title + "»";
@@ -537,17 +582,18 @@ function vulnsTab(p, wt, onChanged) {
     });
   };
 
-  const sortControl = () => mode() === "manual"
+  const sortControl = () => p.is_archived
+    ? h("span", { class: "hidden" })
+    : mode() === "manual"
     ? h("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-        h("span", { class: "muted", style: { fontSize: "12px" } }, "Порядок задан вручную (перетаскиванием)."),
-        h("button", { class: "btn sec sm", onclick: setAuto }, "↕ По критичности"))
-    : h("span", { class: "muted", style: { fontSize: "12px" } }, "Сортировка: по степени критичности (автоматически). Перетащите карточку, чтобы задать порядок вручную.");
+        h("span", { class: "muted", style: { fontSize: "12px" } }, "Порядок задан вручную."),
+        h("button", { class: "btn sec sm", onclick: setAuto }, "Сортировать по критичности"))
+    : h("span", { class: "muted", style: { fontSize: "12px" } }, "По критичности. Перетащите карточку, чтобы задать порядок вручную.");
   const sortCtl = h("div", { style: { marginBottom: "10px" } });
 
   box.append(h("div", { class: "between", style: { marginBottom: "6px" } },
-    h("div", {}, h("b", {}, state.ref.work_types[wt].title),
-      h("span", { class: "muted" }, "  —  каждая уязвимость попадает в сводные таблицы автоматически")),
-    h("div", { class: "row", style: { gap: "8px" } },
+    h("div", {}, h("b", {}, state.ref.work_types[wt].title)),
+    !p.is_archived && h("div", { class: "row", style: { gap: "8px" } },
       h("button", { class: "btn sec", onclick: () => openVulnImport(p, wt, reload) }, "Импорт из Yonote"),
       h("button", { class: "btn", onclick: async () => {
         try { const v = await api.addVuln(p.id, { work_type: wt, title: "Новая уязвимость" }); v._open = true; p.vulns.push(v); draw(); }

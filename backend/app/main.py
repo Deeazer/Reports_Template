@@ -1,7 +1,7 @@
 import os
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, date
 from urllib.parse import quote
 from fastapi import (FastAPI, Depends, HTTPException, status, UploadFile, File,
                      Form, Response, Body)
@@ -434,7 +434,7 @@ def yonote_import_vulns(pid: int, data: schemas.YonoteVulnImport, db: Session = 
                         user: models.User = Depends(current_user)):
     """Импорт документов-уязвимостей Yonote как уязвимостей проекта.
     Один документ = одна готовая уязвимость (см. docs/yonote-integration.md)."""
-    p = _load_project(db, pid, user)
+    p = _load_project(db, pid, user, need_write=True)
     if not data.document_ids:
         raise HTTPException(400, "Не выбрано ни одного документа")
     work_types = p.work_types or []
@@ -483,6 +483,7 @@ def read_refdata(_: models.User = Depends(current_user)):
     """Справочники для форм (виды работ, методы, показатели ФСТЭК, уровни)."""
     return {
         "work_types": refdata.WORK_TYPES,
+        "project_statuses": refdata.PROJECT_STATUSES,
         "test_methods": refdata.TEST_METHODS,
         "severity_levels": refdata.SEVERITY_LEVELS,
         "levels3": refdata.LEVELS3,
@@ -517,7 +518,36 @@ def _load_project(db, pid, user, need_write=False):
         raise HTTPException(404, "Проект не найден")
     if not can_access_project(db, user, p):
         raise HTTPException(403, "Нет доступа к проекту")
+    if need_write and p.is_archived:
+        raise HTTPException(409, "Проект в архиве: изменения недоступны до восстановления")
     return p
+
+
+def _can_manage_project(user, p):
+    return user.role == "admin" or p.created_by == user.id
+
+
+def _check_deadline(value):
+    value = (value or "").strip()
+    if not value:
+        return ""
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, "Дедлайн указывается датой в формате ГГГГ-ММ-ДД") from None
+    return value
+
+
+def _check_status(value):
+    if value not in refdata.PROJECT_STATUSES:
+        raise HTTPException(400, "Недопустимый статус проекта")
+    return value
+
+
+def _normalize_executor(value):
+    value = value if isinstance(value, dict) else {}
+    return {"name": str(value.get("name") or "").strip(),
+            "requisites": str(value.get("requisites") or "").strip()}
 
 
 @app.get("/api/projects")
@@ -534,6 +564,9 @@ def list_projects(db: Session = Depends(get_db), user: models.User = Depends(cur
         result.append({
             "id": d["id"], "name": d["name"], "client_name": d["client_name"],
             "work_types": d["work_types"], "status": d["status"],
+            "deadline": d["deadline"], "deadline_state": d["deadline_state"],
+            "deadline_days": d["deadline_days"],
+            "is_archived": d["is_archived"], "archived_at": d["archived_at"],
             "updated_at": d["updated_at"], "vuln_count": len(d["vulns"]),
             "created_by": d["created_by"],
             "created_by_name": d["created_by_name"],
@@ -553,6 +586,7 @@ def create_project(data: schemas.ProjectCreate, db: Session = Depends(get_db),
         raise HTTPException(400, "Выберите хотя бы один доступный вид работ")
     p = models.Project(
         name=data.name, client_name=data.client_name,
+        deadline=_check_deadline(data.deadline),
         work_types=work_types, test_methods=data.test_methods,
         tech_sites=refdata.DEFAULT_TECH_SITES,
         client_requisites="", created_by=user.id, updated_by=user.id,
@@ -564,6 +598,8 @@ def create_project(data: schemas.ProjectCreate, db: Session = Depends(get_db),
         threats=refdata.complete_threats(s.get("threats", refdata.DEFAULT_THREATS), _bdu(db)),
         tools=s.get("tools", refdata.DEFAULT_TOOLS),
         executors=[],
+        # исполнитель фиксируется в проекте при создании, дальше меняется только здесь
+        executor=_normalize_executor(s.get("executor") or {}),
     )
     db.add(p); db.flush()
     audit.log(db, user, p.id, "project", p.id, "create", p.name)
@@ -577,12 +613,54 @@ def get_project(pid: int, db: Session = Depends(get_db), user: models.User = Dep
     return serializers.project_dict(p, settings_fstec=fstec_settings(db))
 
 
+@app.post("/api/projects/{pid}/archive")
+def archive_project(pid: int, db: Session = Depends(get_db),
+                    user: models.User = Depends(current_user)):
+    """Ручная архивация: проект остаётся доступен для просмотра и отчёта."""
+    p = _load_project(db, pid, user)
+    if not _can_manage_project(user, p):
+        raise HTTPException(403, "Архивировать проект может администратор или его создатель")
+    if p.is_archived:
+        raise HTTPException(400, "Проект уже в архиве")
+    p.is_archived = True
+    p.archived_at = datetime.utcnow()
+    p.status = "done"
+    _touch(p, user)
+    audit.log(db, user, p.id, "project", p.id, "archive", p.name)
+    db.commit(); db.refresh(p)
+    return serializers.project_dict(p, settings_fstec=fstec_settings(db))
+
+
+@app.post("/api/projects/{pid}/unarchive")
+def unarchive_project(pid: int, db: Session = Depends(get_db),
+                      user: models.User = Depends(current_user)):
+    p = _load_project(db, pid, user)
+    if not _can_manage_project(user, p):
+        raise HTTPException(403, "Возвращать проект из архива может администратор или его создатель")
+    if not p.is_archived:
+        raise HTTPException(400, "Проект не находится в архиве")
+    p.is_archived = False
+    p.archived_at = None
+    if p.status == "done":
+        p.status = "in_progress"
+    _touch(p, user)
+    audit.log(db, user, p.id, "project", p.id, "unarchive", p.name)
+    db.commit(); db.refresh(p)
+    return serializers.project_dict(p, settings_fstec=fstec_settings(db))
+
+
 @app.patch("/api/projects/{pid}")
 def update_project(pid: int, data: schemas.ProjectUpdate, db: Session = Depends(get_db),
                    user: models.User = Depends(current_user)):
-    p = _load_project(db, pid, user)
+    p = _load_project(db, pid, user, need_write=True)
     payload = data.model_dump(exclude_unset=True)
     member_ids = payload.pop("member_ids", None)
+    if "deadline" in payload:
+        payload["deadline"] = _check_deadline(payload["deadline"])
+    if "status" in payload:
+        payload["status"] = _check_status(payload["status"])
+    if "executor" in payload:
+        payload["executor"] = _normalize_executor(payload["executor"])
     if "work_types" in payload:
         payload["work_types"] = refdata.enabled_work_types(payload["work_types"])
         if not payload["work_types"]:
@@ -634,7 +712,7 @@ def _touch(p, user):
 def complete_project_threats(pid: int, db: Session = Depends(get_db),
                              user: models.User = Depends(current_user)):
     """Дополняет каталог угроз проекта всеми угрозами БДУ, которых в нём нет."""
-    p = _load_project(db, pid, user)
+    p = _load_project(db, pid, user, need_write=True)
     before = p.threats or []
     p.threats = refdata.complete_threats(before, _bdu(db))
     added = len(p.threats) - len(before)
@@ -684,7 +762,7 @@ def delete_project(pid: int, db: Session = Depends(get_db), user: models.User = 
 @app.post("/api/projects/{pid}/vulns")
 def add_vuln(pid: int, data: schemas.VulnCreate, db: Session = Depends(get_db),
              user: models.User = Depends(current_user)):
-    p = _load_project(db, pid, user)
+    p = _load_project(db, pid, user, need_write=True)
     n = db.query(models.Vulnerability).filter_by(project_id=pid, work_type=data.work_type).count()
     v = models.Vulnerability(project_id=pid, order_index=n, created_by=user.id, updated_by=user.id,
                              **data.model_dump())
@@ -702,7 +780,7 @@ def reorder_vulns(pid: int, data: schemas.VulnReorder, db: Session = Depends(get
 
     Проставляет order_index по позиции в списке и переводит вид работ в режим
     ручной сортировки (vuln_sort[work_type] = "manual")."""
-    p = _load_project(db, pid, user)
+    p = _load_project(db, pid, user, need_write=True)
     vulns = {v.id: v for v in p.vulns if v.work_type == data.work_type}
     for i, vid in enumerate(data.order):
         v = vulns.get(vid)
@@ -727,7 +805,7 @@ def update_vuln(vid: int, data: schemas.VulnUpdate, db: Session = Depends(get_db
     v = db.get(models.Vulnerability, vid)
     if not v:
         raise HTTPException(404, "Уязвимость не найдена")
-    p = _load_project(db, v.project_id, user)
+    p = _load_project(db, v.project_id, user, need_write=True)
     payload = data.model_dump(exclude_unset=True)
     changed = [k for k, val in payload.items() if getattr(v, k) != val]
     for k, val in payload.items():
@@ -752,7 +830,7 @@ def delete_vuln(vid: int, db: Session = Depends(get_db), user: models.User = Dep
     v = db.get(models.Vulnerability, vid)
     if not v:
         raise HTTPException(404, "Не найдено")
-    p = _load_project(db, v.project_id, user)
+    p = _load_project(db, v.project_id, user, need_write=True)
     files = [im.filename for im in v.images]
     _touch(p, user)
     audit.log(db, user, p.id, "vuln", v.id, "delete", v.title)
@@ -781,7 +859,7 @@ def upload_image(vid: int, block: str = Form("poc"), caption: str = Form(""),
     v = db.get(models.Vulnerability, vid)
     if not v:
         raise HTTPException(404, "Не найдено")
-    p = _load_project(db, v.project_id, user)
+    p = _load_project(db, v.project_id, user, need_write=True)
     fname = _save_upload(file)
     n = db.query(models.VulnImage).filter_by(vuln_id=vid, block=block).count()
     im = models.VulnImage(vuln_id=vid, filename=fname, orig_name=file.filename,
@@ -811,7 +889,7 @@ def update_image(iid: int, caption: str = Form(None), order_index: int = Form(No
     if not im:
         raise HTTPException(404, "Не найдено")
     v = db.get(models.Vulnerability, im.vuln_id)
-    p = _load_project(db, v.project_id, user)
+    p = _load_project(db, v.project_id, user, need_write=True)
     if caption is not None: im.caption = caption
     if order_index is not None: im.order_index = order_index
     _vuln_changed(db, p, v, user, ["images_" + (im.block or "poc")])
@@ -825,7 +903,7 @@ def delete_image(iid: int, db: Session = Depends(get_db), user: models.User = De
     if not im:
         raise HTTPException(404, "Не найдено")
     v = db.get(models.Vulnerability, im.vuln_id)
-    p = _load_project(db, v.project_id, user)
+    p = _load_project(db, v.project_id, user, need_write=True)
     _vuln_changed(db, p, v, user, ["images_" + (im.block or "poc")])
     db.delete(im); db.commit()
     _remove_upload_files([im.filename])
@@ -844,7 +922,7 @@ def _project_image_dict(im):
 def upload_project_image(pid: int, section: str = Form(...), caption: str = Form(""),
                          file: UploadFile = File(...), db: Session = Depends(get_db),
                          user: models.User = Depends(current_user)):
-    p = _load_project(db, pid, user)
+    p = _load_project(db, pid, user, need_write=True)
     fname = _save_upload(file)
     n = db.query(models.ProjectImage).filter_by(project_id=pid, section=section).count()
     im = models.ProjectImage(project_id=pid, section=section, filename=fname, orig_name=file.filename,
@@ -871,7 +949,7 @@ def update_project_image(iid: int, caption: str = Form(None), db: Session = Depe
     im = db.get(models.ProjectImage, iid)
     if not im:
         raise HTTPException(404, "Не найдено")
-    p = _load_project(db, im.project_id, user)
+    p = _load_project(db, im.project_id, user, need_write=True)
     if caption is not None:
         im.caption = caption
     _touch(p, user)
@@ -885,7 +963,7 @@ def delete_project_image(iid: int, db: Session = Depends(get_db), user: models.U
     im = db.get(models.ProjectImage, iid)
     if not im:
         raise HTTPException(404, "Не найдено")
-    p = _load_project(db, im.project_id, user)
+    p = _load_project(db, im.project_id, user, need_write=True)
     _touch(p, user)
     audit.log(db, user, p.id, "project", p.id, "update", p.name, ["social_images"])
     db.delete(im); db.commit()
